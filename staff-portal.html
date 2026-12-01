@@ -997,7 +997,7 @@ async function doLogin() {
     const customPassword = localStorage.getItem('pwd_' + email);
     const hasLegacyCustomPassword = customPassword && customPassword === pass && cachedStaff &&
       String(cachedStaff.Gmail || '').toLowerCase() === email && cachedStaff.Phone;
-    if (!result._ok && hasLegacyCustomPassword) {
+    if (!result._ok && result.code !== 'DEVICE_IN_USE' && hasLegacyCustomPassword) {
       result = await LhbApi.loginStaff(
         email,
         String(cachedStaff.Phone).replace(/[^0-9]/g, ''),
@@ -1008,6 +1008,8 @@ async function doLogin() {
     if (!result._ok || !result.staff) {
       if (result.code === 'STAFF_DISABLED') {
         showLoginErr('គណនីត្រូវបានបិទ ឬព្យួរ — សូមទាក់ទង Admin');
+      } else if (result.code === 'DEVICE_IN_USE') {
+        showLoginErr('គណនីនេះកំពុង Login នៅលើទូរស័ព្ទផ្សេង។ គណនីមួយប្រើបានតែ ១ ទូរស័ព្ទប៉ុណ្ណោះ — សូម Logout ពីទូរស័ព្ទនោះ ឬទាក់ទង Admin ដើម្បី Sign Out។');
       } else if (result._httpStatus === 0) {
         showLoginErr('Network Error — ពិនិត្យ Internet');
       } else {
@@ -1622,6 +1624,11 @@ async function doCheckSubmit() {
       staffCode: row.ID, projectName: row.ProjectName,
       latitude: gps.lat, longitude: gps.lng, accuracy: gps.acc,
     });
+    if (apiRes._httpStatus === 401) {
+      // Session ended (admin Sign Out / logged in elsewhere) — send back to login.
+      setTimeout(checkStaffSessionAlive, 1500);
+      throw new Error('Session ត្រូវបានបញ្ចប់ — សូម Login ម្ដងទៀត');
+    }
     if (!apiRes._ok) {
       // _httpStatus 0 = no response at all (weak signal / timeout / offline)
       throw new Error(apiRes._httpStatus === 0
@@ -2741,14 +2748,37 @@ function startAutoSync() {
       if (!currentStaff || document.hidden || _checkBusy) return;
       loadTodayStatus(currentStaff.ID, true);
       loadLeaveBalance(currentStaff.ID);
+      // Session check every ~3 min: keeps HR's "Online" status fresh and logs this
+      // phone out if an admin signed the staff member out from HR System.
+      if (++_sessionTick % 3 === 0) checkStaffSessionAlive();
     }, Math.floor(Math.random() * 10000));
   }, 60000);
+}
+let _sessionTick = 0;
+async function checkStaffSessionAlive() {
+  if (!currentStaff || !window.LhbApi || !LhbApi.hasStaffToken()) return;
+  try {
+    const r = await LhbApi.getMyStaffProfile();
+    // Only a definite rejection logs out — a network error (_httpStatus 0) must not.
+    if (r._httpStatus === 401 || r._httpStatus === 403) {
+      LhbApi.clearStaffToken();
+      localStorage.removeItem('sp_session');
+      localStorage.removeItem('sp_cred');
+      sessionStorage.removeItem('portal_staff');
+      sessionStorage.removeItem('hr_gu');
+      sessionStorage.removeItem('food_staff');
+      currentStaff = null;
+      alert('⚠️ Session របស់អ្នកត្រូវបានបញ្ចប់ — សូម Login ម្ដងទៀត');
+      location.reload();
+    }
+  } catch (e) {}
 }
 // Also sync when page becomes visible again
 document.addEventListener('visibilitychange', function() {
   if (!document.hidden && currentStaff) {
     loadTodayStatus(currentStaff.ID, true);
     loadLeaveBalance(currentStaff.ID);
+    checkStaffSessionAlive();
   }
 });
 </script>

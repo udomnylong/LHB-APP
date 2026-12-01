@@ -140,3 +140,64 @@ test('staff login is server-verified and public staff reads omit sensitive field
     pool.query = originalQuery;
   }
 });
+
+test('staff portal allows one device per account and punches need the staff session', async () => {
+  const originalQuery = pool.query;
+  const attendanceRoutes = require('../routes/attendance');
+  const queryLog = [];
+  let activeSessions = [];
+  pool.query = async (sql, params) => {
+    queryLog.push(sql);
+    if (sql.includes('lower(trim(gmail))')) {
+      return { rows: [{ staff_code: 'EMP001', gmail: 'staff@example.com', phone: '0123456789',
+                        employment_status: 'active', portal_password_hash: null }] };
+    }
+    if (sql.includes('SELECT id, device_id')) return { rows: activeSessions };
+    if (sql.includes('FROM staff_sessions s JOIN staff u')) return { rows: [] }; // no valid session
+    return { rows: [], rowCount: 1 };
+  };
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api/auth', authRoutes);
+  app.use('/api', attendanceRoutes);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const login = (deviceId) => fetch(`${base}/api/auth/staff-login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'staff@example.com', password: '0123456789', deviceId }),
+  });
+
+  try {
+    // Signed in on phone A → phone B is blocked.
+    activeSessions = [{ id: 7, device_id: 'phone-AAAA1111', since: new Date().toISOString() }];
+    const blocked = await login('phone-BBBB2222');
+    assert.equal(blocked.status, 409);
+    assert.equal((await blocked.json()).code, 'DEVICE_IN_USE');
+
+    // A client that sends no device ID is treated as another device too.
+    assert.equal((await login(undefined)).status, 409);
+
+    // Same phone logging in again replaces its old session.
+    queryLog.length = 0;
+    const same = await login('phone-AAAA1111');
+    assert.equal(same.status, 200);
+    assert.ok(queryLog.some((sql) => sql.includes('id = ANY($1::bigint[])')));
+    assert.ok(queryLog.some((sql) => sql.includes('device_id) VALUES')));
+
+    // No live session anywhere → login works.
+    activeSessions = [];
+    assert.equal((await login('phone-BBBB2222')).status, 200);
+
+    // Real-time check-in without a staff session is rejected.
+    const punch = await fetch(`${base}/api/checkins`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staff_code: 'EMP001' }),
+    });
+    assert.equal(punch.status, 401);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    pool.query = originalQuery;
+  }
+});

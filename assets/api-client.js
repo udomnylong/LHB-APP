@@ -15,6 +15,21 @@
   function getStaffToken() { return localStorage.getItem(STAFF_TOKEN_KEY) || ''; }
   function setStaffToken(t) { if (t) localStorage.setItem(STAFF_TOKEN_KEY, t); else localStorage.removeItem(STAFF_TOKEN_KEY); }
 
+  // Staff Portal one-device rule: a random ID that stays on this phone/browser (it is NOT
+  // cleared on logout), so the server can tell "same phone logging in again" from
+  // "a second phone". Clearing the browser's site data makes it a new device.
+  const DEVICE_ID_KEY = 'lhbDeviceId';
+  function getDeviceId() {
+    let id = localStorage.getItem(DEVICE_ID_KEY) || '';
+    if (!/^[A-Za-z0-9_-]{8,100}$/.test(id)) {
+      id = (global.crypto && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+      localStorage.setItem(DEVICE_ID_KEY, id);
+    }
+    return id;
+  }
+
   // Host page (hr-system.html) registers this to force a re-login prompt the moment
   // any authenticated call comes back 401 — e.g. the 10-min server session expired,
   // or a login elsewhere revoked this session — instead of leaving callers to show a
@@ -163,7 +178,7 @@
     async loginStaff(email, password, passwordToStore) {
       const r = await apiFetch('/api/auth/staff-login', {
         method: 'POST',
-        body: JSON.stringify({ email, password, passwordToStore }),
+        body: JSON.stringify({ email, password, passwordToStore, deviceId: getDeviceId() }),
       });
       if (r._ok && r.token) setStaffToken(r.token);
       if (r._ok && r.staff) r.staff = staffApiToRow(r.staff);
@@ -175,7 +190,7 @@
       return r;
     },
     async getMyStaffProfile() {
-      const r = await apiFetch('/api/staff/me', { method: 'GET', staffAuth: true });
+      const r = await apiFetch('/api/staff/me?deviceId=' + encodeURIComponent(getDeviceId()), { method: 'GET', staffAuth: true });
       if (r._ok && r.data) r.data = staffApiToRow(r.data);
       return r;
     },
@@ -249,6 +264,14 @@
     // clears salary for every staff row. Irreversible without a prior backup.
     async clearAllSalaries() {
       return apiFetch('/api/staff/clear-salaries', { method: 'POST' });
+    },
+    // HR view: who is signed in to the Staff Portal (active sessions + last activity).
+    async getStaffAppSessions() {
+      return apiFetch('/api/staff/app-sessions', { method: 'GET' });
+    },
+    // Admin-only (server-side requireAdmin): revoke all of a staff member's portal sessions.
+    async signOutStaffApp(staffCode) {
+      return apiFetch('/api/staff/' + encodeURIComponent(staffCode) + '/signout', { method: 'POST' });
     },
     // Staff session required — updates only the signed-in employee's own profile.
     async updateStaffPhoto(staffCode, photoUrl) {
@@ -411,14 +434,14 @@
     // admin backfill/correction edits) ──
     async checkIn({ staffCode, projectName, latitude, longitude, accuracy }) {
       return apiFetch('/api/checkins', {
-        method: 'POST',
+        method: 'POST', staffAuth: true, // server records the punch for the signed-in staff only
         body: JSON.stringify({ staff_code: staffCode, project_name: projectName, latitude, longitude, accuracy }),
         timeoutMs: 30000, // a punch under load can take >15s; giving up early made users retry
       });
     },
     async checkOut({ staffCode, projectName, latitude, longitude, accuracy }) {
       return apiFetch('/api/checkouts', {
-        method: 'POST',
+        method: 'POST', staffAuth: true, // server records the punch for the signed-in staff only
         body: JSON.stringify({ staff_code: staffCode, project_name: projectName, latitude, longitude, accuracy }),
         timeoutMs: 30000, // a punch under load can take >15s; giving up early made users retry
       });

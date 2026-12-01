@@ -3,14 +3,11 @@ const { pool, withTransaction } = require('../db');
 const asyncHandler = require('../asyncHandler');
 const { phNow, phDateStr, phTimeStr, phTimeStrFull } = require('../phTime');
 const { enqueueTelegramMessage } = require('../telegramClient');
-const { requireAuth } = require('../middleware/auth');
+const { requireAuth, requireStaffAuth } = require('../middleware/auth');
 
-// No requireAuth here, on purpose: staff-portal.html's check-in (the primary caller)
-// has no session/token concept at all — its "login" is a client-side Gmail+phone
-// match with no server verification, exactly like the Code.gs backend it replaces,
-// which likewise has zero server-side auth on any action. Matching that faithfully
-// (rather than silently breaking check-ins) is the Phase 2 goal; real auth hardening
-// for the whole app is Phase 5's job.
+// Real-time check-in/out requires the staff member's own Staff Portal session, and the
+// punch is always recorded for that session's staff_code — so an account can only punch
+// from the one device it is signed in on, and nobody can punch for someone else.
 const router = express.Router();
 
 const CHECKIN_CUTOFF_MIN = 8 * 60;   // 08:00
@@ -125,11 +122,27 @@ async function recordEvent({ table, staffCode, req, res, manualDate, manualTime 
   }
 }
 
+function ownStaffCode(req, res) {
+  const own = String(req.staff.staff_code || '').trim();
+  const asked = String(req.body.staff_code || '').trim();
+  if (asked && asked.toUpperCase() !== own.toUpperCase()) {
+    res.status(403).json({ status: 'error', msg: 'You can only check in/out for your own account' });
+    return null;
+  }
+  return own;
+}
+
 // POST /api/checkins
-router.post('/checkins', asyncHandler((req, res) => recordEvent({ table: 'check_ins', staffCode: req.body.staff_code, req, res })));
+router.post('/checkins', requireStaffAuth, asyncHandler((req, res) => {
+  const staffCode = ownStaffCode(req, res);
+  if (staffCode) return recordEvent({ table: 'check_ins', staffCode, req, res });
+}));
 
 // POST /api/checkouts
-router.post('/checkouts', asyncHandler((req, res) => recordEvent({ table: 'check_outs', staffCode: req.body.staff_code, req, res })));
+router.post('/checkouts', requireStaffAuth, asyncHandler((req, res) => {
+  const staffCode = ownStaffCode(req, res);
+  if (staffCode) return recordEvent({ table: 'check_outs', staffCode, req, res });
+}));
 
 // POST /api/checkins/manual, /api/checkouts/manual — admin backfill/correction of a
 // specific date+time (e.g. a missed punch, or fixing a wrong QR scan). requireAuth-gated,

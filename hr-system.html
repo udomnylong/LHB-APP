@@ -399,6 +399,13 @@ tbody tr:last-child td{border-bottom:none;}
               <option value="បានឈប់">🔴 បានឈប់</option>
               <option value="បានព្យួរ">🟡 បានព្យួរ</option>
             </select>
+            <select id="staffAppFilter" onchange="filterStaff()" title="ស្ថានភាពប្រើ Staff Portal" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-family:var(--font-km);font-size:13px;min-width:150px;">
+              <option value="">📱 App ទាំងអស់</option>
+              <option value="online">🟢 Online ឥឡូវ</option>
+              <option value="using">🔵 កំពុងប្រើ App</option>
+              <option value="not_using">⚪ មិនប្រើ App</option>
+            </select>
+            <button class="btn btn-outline btn-sm" onclick="loadStaffAppSessions(true)" title="ធ្វើបច្ចុប្បន្នភាពស្ថានភាព App"><i class="fas fa-sync-alt" id="staffAppSyncIco"></i></button>
             <button id="btnAddStaff" class="btn btn-success btn-sm" onclick="openAddStaff()"><i class="fas fa-plus"></i>បន្ថែមបុគ្គលិក</button>
             <button class="btn btn-primary btn-sm" onclick="printStaff()"><i class="fas fa-print"></i>Print</button>
             <button class="btn btn-outline btn-sm" onclick="exportStaffCSV()"><i class="fas fa-file-excel"></i>Export</button>
@@ -409,7 +416,7 @@ tbody tr:last-child td{border-bottom:none;}
           <table id="staffTable">
             <thead><tr>
               <th>ID</th><th>ឈ្មោះ</th><th>ភេទ</th><th>LV</th><th>មុខតំណែង</th>
-              <th>ផ្នែក</th><th>គម្រោង</th><th>ថ្ងៃចូលធ្វើ</th><th>ថ្ងៃឈប់</th><th>ប្រាក់ខែ</th><th>ទូរស័ព្ទ</th><th>Gmail</th><th>ស្ថានភាព</th><th>សកម្មភាព</th>
+              <th>ផ្នែក</th><th>គម្រោង</th><th>ថ្ងៃចូលធ្វើ</th><th>ថ្ងៃឈប់</th><th>ប្រាក់ខែ</th><th>ទូរស័ព្ទ</th><th>Gmail</th><th>ស្ថានភាព</th><th>App</th><th>សកម្មភាព</th>
             </tr></thead>
             <tbody id="staffBody"></tbody>
           </table>
@@ -2506,7 +2513,7 @@ function showPage(page) {
   event.currentTarget.classList.add('active');
   const titles = {dashboard:'Dashboard',staff:'ព័ត៌មានបុគ្គលិក',attendance:'វត្តមាន',leave:'ការឈប់សម្រាក',ot:'ម៉ោងលើស (OT)',project:'គម្រោង',structure:'រចនាសម្ព័ន្ធ',payroll:'ប្រាក់ខែ',slip:'Pay Slip',reports:'របាយការណ៍',comment:'មតិយោបល់',workplace:'សណ្ដាប់ធ្នាប់',evaluate:'វាយតម្លៃបុគ្គលិក',users:'គណនីអ្នកប្រើប្រាស់'};
   document.getElementById('pageTitle').textContent = titles[page] || page;
-  if (page === 'staff') renderStaff();
+  if (page === 'staff') { renderStaff(); loadStaffAppSessions(); }
   if (page === 'attendance') { renderAttendance(); markAttendanceSeen(); }
   if (page === 'leave') renderLeave();
   if (page === 'project') renderProjects();
@@ -2535,6 +2542,14 @@ function renderStaff(data) {
   if (projFilter) staffFiltered = staffFiltered.filter(s => (s.ProjectName||'').trim() === projFilter);
   const statusFilter = (document.getElementById('staffStatusFilter')||{}).value || '';
   if (statusFilter) staffFiltered = staffFiltered.filter(s => (s.EmploymentStatus||'កំពុងធ្វើការ') === statusFilter);
+  const appFilter = (document.getElementById('staffAppFilter')||{}).value || '';
+  if (appFilter && _staffAppSessions) staffFiltered = staffFiltered.filter(s => {
+    const st = staffAppState(s.ID).state;
+    return appFilter === 'online' ? st === 'online'
+         : appFilter === 'using'  ? st !== 'none'
+         : st === 'none';
+  });
+  const isAdminUser = String((typeof currentUser !== 'undefined' && currentUser && currentUser.role) || '').toLowerCase() === 'admin';
   const q = document.getElementById('staffSearch')?.value.toLowerCase() || '';
   if (q) staffFiltered = staffFiltered.filter(s =>
     Object.values(s).some(v => String(v).toLowerCase().includes(q)));
@@ -2561,10 +2576,12 @@ function renderStaff(data) {
         const cfg={'កំពុងធ្វើការ':'badge-green','បានឈប់':'badge-red','បានព្យួរ':'badge-amber'};
         return '<span class="badge '+(cfg[es]||'badge-gray')+'">'+es+'</span>';
       })()}</td>
-      <td>
+      <td style="white-space:nowrap;">${staffAppBadge(s.ID)}</td>
+      <td style="white-space:nowrap;">
         ${readOnly ? '<span style="color:var(--text2);font-size:12px;">Read-only</span>' : `
           <button class="btn btn-outline btn-sm" onclick="event.stopPropagation();openAddStaff('${s.ID}')" title="កែប្រែ"><i class="fas fa-edit"></i></button>
           <button class="btn btn-danger btn-sm" style="margin-left:4px;" onclick="event.stopPropagation();deleteStaff('${s.ID}')" title="លុប"><i class="fas fa-trash"></i></button>
+          ${isAdminUser && staffAppState(s.ID).state !== 'none' ? `<button class="btn btn-warning btn-sm" style="margin-left:4px;background:#f97316;border-color:#f97316;color:#fff;" onclick="event.stopPropagation();kickStaffApp('${s.ID}')" title="Sign Out ពី Staff Portal"><i class="fas fa-sign-out-alt"></i></button>` : ''}
         `}
       </td>
     </tr>`).join('');
@@ -2573,6 +2590,66 @@ function renderStaff(data) {
 }
 
 function filterStaff() { currentPage.staff = 1; renderStaff(); }
+
+// ── Staff Portal usage (who is signed in to the app) ──
+let _staffAppSessions = null;      // { STAFF_CODE: { active_sessions, last_seen, last_login } }
+let _staffAppServerSkew = 0;       // serverTime - clientTime (ms), so "x min ago" is right
+const STAFF_ONLINE_MS = 5 * 60 * 1000; // portal pings the server every ~60s while open
+async function loadStaffAppSessions(manual) {
+  if (typeof LhbApi === 'undefined' || !LhbApi.getStaffAppSessions || isAppsScriptReadOnly('StaffInfo')) return;
+  const ico = document.getElementById('staffAppSyncIco');
+  if (ico) ico.classList.add('fa-spin');
+  try {
+    const r = await LhbApi.getStaffAppSessions();
+    if (!r._ok) {
+      if (manual) showToast('❌ មិនអាចទាញស្ថានភាព App: ' + (r.msg || r._httpStatus), 'error');
+      return;
+    }
+    const map = {};
+    (r.data || []).forEach(x => { map[String(x.staff_code).trim().toUpperCase()] = x; });
+    _staffAppSessions = map;
+    if (r.serverTime) _staffAppServerSkew = new Date(r.serverTime).getTime() - Date.now();
+    renderStaff();
+    if (manual) showToast('✅ បានធ្វើបច្ចុប្បន្នភាពស្ថានភាព App', 'success');
+  } catch (e) {
+    if (manual) showToast('❌ ' + e.message, 'error');
+  } finally {
+    if (ico) ico.classList.remove('fa-spin');
+  }
+}
+function staffAppState(id) {
+  if (!_staffAppSessions) return { state: 'unknown' };
+  const x = _staffAppSessions[String(id || '').trim().toUpperCase()];
+  if (!x) return { state: 'none' };
+  const ago = Date.now() + _staffAppServerSkew - new Date(x.last_seen).getTime();
+  return { state: ago <= STAFF_ONLINE_MS ? 'online' : 'using', ago, sessions: x.active_sessions };
+}
+function _fmtAgo(ms) {
+  const m = Math.max(0, Math.floor(ms / 60000));
+  if (m < 1) return 'ឥឡូវនេះ';
+  if (m < 60) return m + ' នាទីមុន';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + ' ម៉ោងមុន';
+  return Math.floor(h / 24) + ' ថ្ងៃមុន';
+}
+function staffAppBadge(id) {
+  const st = staffAppState(id);
+  if (st.state === 'unknown') return '<span style="color:var(--text2);font-size:12px;">—</span>';
+  if (st.state === 'none') return '<span class="badge badge-gray" title="មិនបាន Login Staff Portal">⚪ មិនប្រើ</span>';
+  const dev = st.sessions > 1 ? ` · ${st.sessions} ឧបករណ៍` : '';
+  const label = st.state === 'online' ? '🟢 Online' : '🔵 កំពុងប្រើ';
+  const cls = st.state === 'online' ? 'badge-green' : 'badge-blue';
+  return `<span class="badge ${cls}" title="សកម្មចុងក្រោយ: ${_fmtAgo(st.ago)}${dev}">${label}</span>`
+       + `<div style="font-size:11px;color:var(--text2);margin-top:2px;">${_fmtAgo(st.ago)}${dev}</div>`;
+}
+async function kickStaffApp(id) {
+  const s = appData.staff.find(x => String(x.ID).trim() === String(id).trim()) || {};
+  if (!confirm(`Sign Out «${cleanName(s.Name || id)}» (${id}) ចេញពី Staff Portal?\n\nបុគ្គលិកនឹងត្រូវ Login ម្ដងទៀត។`)) return;
+  const r = await LhbApi.signOutStaffApp(id);
+  if (!r._ok) { showToast('❌ Sign Out បរាជ័យ: ' + (r.msg || r._httpStatus), 'error'); return; }
+  showToast(`✅ បាន Sign Out ${id} (${r.revoked || 0} session)`, 'success');
+  loadStaffAppSessions();
+}
 
 function populateProjectFilter(selId, data, field) {
   const sel = document.getElementById(selId);

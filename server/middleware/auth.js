@@ -53,6 +53,22 @@ const requireStaffAuth = asyncHandler(async (req, res, next) => {
 
   req.staffSession = { id: session.session_id, token };
   req.staff = session;
+
+  // Record activity for the HR "who is using the app" view. Throttled to one write per
+  // minute per session, fire-and-forget, and never blocks the request (it also stays
+  // harmless if the last_seen_at column has not been added to the database yet).
+  // Also binds sessions created before the one-device rule to the phone holding them
+  // (X-Device-Id header), so that phone can log in again later without being blocked.
+  const deviceId = String((req.query && req.query.deviceId) || req.headers['x-device-id'] || '').trim();
+  const validDevice = /^[A-Za-z0-9_-]{8,100}$/.test(deviceId) ? deviceId : null;
+  pool.query(
+    `UPDATE staff_sessions
+       SET last_seen_at = now(), device_id = COALESCE(device_id, $2)
+     WHERE id = $1 AND (last_seen_at IS NULL OR last_seen_at < now() - interval '60 seconds'
+                        OR (device_id IS NULL AND $2::text IS NOT NULL))`,
+    [session.session_id, validDevice]
+  ).catch(() => {});
+
   next();
 });
 

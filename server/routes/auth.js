@@ -13,6 +13,61 @@ function newToken() {
   return crypto.randomBytes(32).toString('hex');
 }
 
+function normalizeDeviceId(v) {
+  const s = String(v || '').trim();
+  return /^[A-Za-z0-9_-]{8,100}$/.test(s) ? s : null;
+}
+
+// Staff Portal: one device per account. A live session on a *different* device blocks
+// the login (the staff member logs out there, or an admin uses Sign Out in HR System).
+// Logging in again on the *same* device replaces its old session. The partial unique
+// index uq_staff_sessions_one_device makes this race-free. Returns null on success, or
+// { since } when blocked.
+async function createSingleDeviceSession(staffCode, token, expiresAt, deviceId) {
+  let active;
+  try {
+    // Expired-but-unrevoked sessions would otherwise hold the unique index forever.
+    await pool.query(
+      `UPDATE staff_sessions SET revoked_at = now()
+       WHERE staff_code = $1 AND revoked_at IS NULL AND expires_at <= now()`,
+      [staffCode]
+    );
+    ({ rows: active } = await pool.query(
+      `SELECT id, device_id, COALESCE(last_seen_at, created_at) AS since FROM staff_sessions
+       WHERE staff_code = $1 AND revoked_at IS NULL AND expires_at > now()`,
+      [staffCode]
+    ));
+  } catch (e) {
+    if (e.code !== '42703') throw e;
+    // device_id/last_seen_at columns not added yet (npm run db:schema pending) — keep
+    // logins working without the device rule rather than locking everyone out.
+    await pool.query(
+      'INSERT INTO staff_sessions (staff_code, session_token, expires_at) VALUES ($1, $2, $3)',
+      [staffCode, token, expiresAt]
+    );
+    return null;
+  }
+
+  const other = active.find((s) => !deviceId || s.device_id !== deviceId);
+  if (other) return { since: other.since };
+  if (active.length) {
+    await pool.query(
+      'UPDATE staff_sessions SET revoked_at = now() WHERE id = ANY($1::bigint[])',
+      [active.map((s) => s.id)]
+    );
+  }
+  try {
+    await pool.query(
+      'INSERT INTO staff_sessions (staff_code, session_token, expires_at, device_id) VALUES ($1, $2, $3, $4)',
+      [staffCode, token, expiresAt, deviceId]
+    );
+  } catch (e) {
+    if (e.code === '23505') return { since: new Date() }; // another device won the race
+    throw e;
+  }
+  return null;
+}
+
 function createIdentityLimiter(field, limit) {
   return rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -111,10 +166,15 @@ router.post('/staff-login', createIdentityLimiter('email', 10), asyncHandler(asy
 
   const token = newToken();
   const expiresAt = new Date(Date.now() + STAFF_SESSION_TTL_MS);
-  await pool.query(
-    'INSERT INTO staff_sessions (staff_code, session_token, expires_at) VALUES ($1, $2, $3)',
-    [staff.staff_code, token, expiresAt]
-  );
+  const deviceId = normalizeDeviceId(req.body.deviceId);
+  const blocked = await createSingleDeviceSession(staff.staff_code, token, expiresAt, deviceId);
+  if (blocked) {
+    return res.status(409).json({
+      status: 'error', code: 'DEVICE_IN_USE',
+      msg: 'This account is already signed in on another device.',
+      since: blocked.since,
+    });
+  }
 
   const { portal_password_hash, telegram_chat_id, ...safeStaff } = staff;
   res.json({ status: 'ok', token, staff: safeStaff });

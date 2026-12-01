@@ -70,6 +70,26 @@ CREATE TABLE IF NOT EXISTS staff_sessions (
   revoked_at    TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_staff_sessions_active ON staff_sessions (staff_code, revoked_at);
+-- Last time the Staff Portal made an authenticated call (HR "who is using the app" view).
+ALTER TABLE staff_sessions ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
+-- One device per staff account: random ID the portal keeps in the phone's localStorage.
+ALTER TABLE staff_sessions ADD COLUMN IF NOT EXISTS device_id TEXT;
+-- Retire expired sessions, then keep only the most recently used session per staff
+-- member (accounts already signed in on several phones before this rule existed).
+-- Both are idempotent, so re-running the schema is safe.
+UPDATE staff_sessions SET revoked_at = now()
+WHERE revoked_at IS NULL AND expires_at <= now();
+UPDATE staff_sessions s SET revoked_at = now()
+WHERE s.revoked_at IS NULL
+  AND EXISTS (
+    SELECT 1 FROM staff_sessions t
+    WHERE t.staff_code = s.staff_code AND t.revoked_at IS NULL AND t.id <> s.id
+      AND (COALESCE(t.last_seen_at, t.created_at), t.id) > (COALESCE(s.last_seen_at, s.created_at), s.id)
+  );
+-- At most one live session per staff member, enforced by the database (no race between
+-- two phones logging in at the same moment).
+CREATE UNIQUE INDEX IF NOT EXISTS uq_staff_sessions_one_device
+  ON staff_sessions (staff_code) WHERE revoked_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS staff_otp (
   id          BIGSERIAL PRIMARY KEY,
