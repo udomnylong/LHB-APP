@@ -1,7 +1,8 @@
-// Backup: pushes current Cloud SQL data for the 8 migrated resources
-// (User, StaffInfo, CheckIn, CheckOut, Attendance, StaffLeave, StaffOT, Project) back
+// Backup: pushes current Cloud SQL data for seven non-credential resources
+// (StaffInfo, CheckIn, CheckOut, Attendance, StaffLeave, StaffOT, Project) back
 // into the Google Sheet as a snapshot — the reverse direction of
 // migrate-sheets-to-sql.js's Phase 1 ETL.
+// User accounts are excluded so passwords are never exported back to Sheets.
 //
 // Deliberately scoped to only these 8 tabs: the remaining 4 sheets (Food, WorkPlace,
 // Comment, EvaluateStaff) are still edited directly in the Sheet via Apps Script and
@@ -41,19 +42,6 @@ async function writeSheet(sheets, sheetId, sheetName, headers, rows) {
     requestBody: { values },
   });
   return rows.length;
-}
-
-async function backupUsers(sheets, sheetId) {
-  const { rows } = await pool.query(
-    'SELECT username, password_plain, name, role, email, department, position FROM users ORDER BY username'
-  );
-  const mapped = rows.map((r) => ({
-    Username: r.username, Password: r.password_plain, Name: r.name, Role: r.role,
-    Email: r.email, Department: r.department, Position: r.position,
-    SessionToken: '', SessionTime: '',
-  }));
-  const headers = ['Username', 'Password', 'Name', 'Role', 'Email', 'Department', 'Position', 'SessionToken', 'SessionTime'];
-  return writeSheet(sheets, sheetId, 'User', headers, mapped);
 }
 
 async function backupStaff(sheets, sheetId) {
@@ -141,7 +129,6 @@ async function backupProjects(sheets, sheetId) {
 async function runBackup() {
   const sheetId = process.env.SHEET_ID;
   const sheets = await getSheetsClient();
-  const users = await backupUsers(sheets, sheetId);
   const staff = await backupStaff(sheets, sheetId);
   const attendance = await backupAttendance(sheets, sheetId);
   const checkIns = await backupCheckEvents(sheets, sheetId, 'check_ins', 'CheckIn');
@@ -149,7 +136,10 @@ async function runBackup() {
   const leave = await backupLeave(sheets, sheetId);
   const ot = await backupOT(sheets, sheetId);
   const projects = await backupProjects(sheets, sheetId);
-  return { users, staff, attendance, checkIns, checkOuts, leave, ot, projects };
+  return {
+    users: 'skipped (account credentials are not exported)',
+    staff, attendance, checkIns, checkOuts, leave, ot, projects,
+  };
 }
 
 module.exports = { runBackup };

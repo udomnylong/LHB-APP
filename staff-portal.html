@@ -501,6 +501,8 @@ html,body{height:100%;overflow:hidden;font-family:var(--font);background:var(--b
     <!-- Profile menu -->
     <div class="profile-menu hidden" id="profileMenu">
       <div class="pmenu-item" onclick="showChangePwd()"><i class="fas fa-key"></i> ផ្លាស់ប្ដូរ Password</div>
+      <div style="height:1px;background:var(--border);margin:4px 0;"></div>
+      <div class="pmenu-item danger" onclick="confirmLogout()"><i class="fas fa-sign-out-alt"></i> ចាកចេញ (Logout)</div>
     </div>
   </div>
 
@@ -1183,7 +1185,9 @@ function initApp(staff) {
 // ════════════════════════════════════════════════
 async function loadLeaveBalance(id) {
   try {
-    const r = await LhbApi.getLeave();
+    // Filter server-side — fetching every staff member's leave on each 30s poll
+    // from every phone was a big share of the load during a check-in rush.
+    const r = await LhbApi.getLeave({ staffCode: String(id).trim() });
     if (!r._ok) throw new Error(r.msg || 'getLeave failed');
     const year = new Date().getFullYear();
     const used = (r.data||[]).filter(l =>
@@ -1618,7 +1622,12 @@ async function doCheckSubmit() {
       staffCode: row.ID, projectName: row.ProjectName,
       latitude: gps.lat, longitude: gps.lng, accuracy: gps.acc,
     });
-    if (!apiRes._ok) throw new Error(apiRes.msg || 'Check-in/out failed');
+    if (!apiRes._ok) {
+      // _httpStatus 0 = no response at all (weak signal / timeout / offline)
+      throw new Error(apiRes._httpStatus === 0
+        ? 'Internet ខ្សោយ ឬ ដាច់ — សូមពិនិត្យ Wi-Fi/4G រួចចុចម្ដងទៀត'
+        : (apiRes.msg || 'Check-in/out failed'));
+    }
 
     // Local history
     const hKey  = 'hr_h_' + date;
@@ -1643,6 +1652,20 @@ async function doCheckSubmit() {
     setTimeout(() => closeCheckModal(), 2500);
 
   } catch(e) {
+    // On a timeout the punch may already have been saved on the server (it was just
+    // slow to answer). Re-check before telling the user it failed, so they don't
+    // tap again and create a duplicate.
+    try {
+      await loadTodayStatus(currentStaff.ID, true);
+      if (ci ? _todayCI : _todayCO) {
+        btn.innerHTML = '<i class="fas fa-check check-success-ico"></i> ' + (ci ? 'Check In' : 'Check Out') + ' ✅';
+        _checkMsg('✅ ' + (ci ? 'Check In' : 'Check Out') + ' ជោគជ័យ! — ' + row.Name, 'ok');
+        speakKhmer(ci ? 'Check In រួចរាល់' : 'Check Out រួចរាល់');
+        setTimeout(() => closeCheckModal(), 2500);
+        _checkBusy = false;
+        return;
+      }
+    } catch(_) {}
     _checkMsg('❌ ' + (e.message || 'Error'), 'err');
     btn.disabled = false;
     document.getElementById('checkBtnIco').className = 'fas fa-' + (ci ? 'right-to-bracket' : 'right-from-bracket');
@@ -2390,10 +2413,10 @@ document.addEventListener('click', e => {
   if (!m.contains(e.target) && e.target !== av) m.classList.add('hidden');
 });
 
-function doLogout() {
+async function doLogout() {
   // Clear all session data — only called on explicit logout
-  LhbApi.logoutStaff();
-  LhbApi.clearStaffToken();
+  try { if (window.LhbApi) await LhbApi.logoutStaff(); } catch (e) {}
+  try { if (window.LhbApi) LhbApi.clearStaffToken(); } catch (e) {}
   localStorage.removeItem('sp_session');
   localStorage.removeItem('sp_cred');
   sessionStorage.removeItem('portal_staff');
@@ -2405,7 +2428,8 @@ function doLogout() {
 }
 
 function confirmLogout() {
-  // Sign Out disabled — only Admin can clear session from system
+  document.getElementById('profileMenu').classList.add('hidden');
+  if (confirm('តើអ្នកពិតជាចង់ចាកចេញ (Logout) មែនទេ?')) doLogout();
 }
 
 // ════════════════════════════════════════════════
@@ -2709,12 +2733,16 @@ if (location.protocol === 'https:' && 'serviceWorker' in navigator) {
 // ── Auto Sync every 30 seconds ──
 function startAutoSync() {
   if (_syncInterval) clearInterval(_syncInterval);
+  // 60s + random jitter so hundreds of phones don't poll in lockstep; skipped while the
+  // app is in the background or a check-in is being submitted.
   _syncInterval = setInterval(function() {
-    if (currentStaff) {
+    if (!currentStaff || document.hidden || _checkBusy) return;
+    setTimeout(function() {
+      if (!currentStaff || document.hidden || _checkBusy) return;
       loadTodayStatus(currentStaff.ID, true);
       loadLeaveBalance(currentStaff.ID);
-    }
-  }, 30000);
+    }, Math.floor(Math.random() * 10000));
+  }, 60000);
 }
 // Also sync when page becomes visible again
 document.addEventListener('visibilitychange', function() {

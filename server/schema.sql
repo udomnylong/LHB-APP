@@ -8,8 +8,8 @@
 CREATE TABLE IF NOT EXISTS users (
   id             BIGSERIAL PRIMARY KEY,
   username       VARCHAR(100) NOT NULL UNIQUE,
-  password_hash  TEXT,                 -- NULL until Phase 5 lazy-migrates the plaintext value
-  password_plain TEXT,                 -- temporary carry-over from Sheets; cleared once password_hash is set (Phase 5)
+  password_hash  TEXT,                 -- scrypt hash; legacy accounts migrate on successful login
+  password_plain TEXT,                 -- legacy import only; cleared after password_hash is set
   name           TEXT,
   role           VARCHAR(30) NOT NULL DEFAULT 'user',
   email          TEXT,
@@ -53,11 +53,23 @@ CREATE TABLE IF NOT EXISTS staff (
   phone              TEXT,
   employment_status  TEXT,
   telegram_chat_id   TEXT,
+  portal_password_hash TEXT,
   created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE staff ADD COLUMN IF NOT EXISTS portal_password_hash TEXT;
 CREATE INDEX IF NOT EXISTS idx_staff_gmail ON staff (gmail);
 CREATE INDEX IF NOT EXISTS idx_staff_phone ON staff (phone);
+
+CREATE TABLE IF NOT EXISTS staff_sessions (
+  id            BIGSERIAL PRIMARY KEY,
+  staff_code    VARCHAR(50) NOT NULL REFERENCES staff(staff_code) ON DELETE CASCADE,
+  session_token TEXT NOT NULL UNIQUE,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at    TIMESTAMPTZ NOT NULL,
+  revoked_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_staff_sessions_active ON staff_sessions (staff_code, revoked_at);
 
 CREATE TABLE IF NOT EXISTS staff_otp (
   id          BIGSERIAL PRIMARY KEY,

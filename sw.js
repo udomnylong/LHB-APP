@@ -1,7 +1,7 @@
 // LHB HR System — Service Worker v1.0
 // Handles caching for offline PWA support
 
-const CACHE_NAME = 'lhb-app-v5';
+const CACHE_NAME = 'lhb-app-v6';
 const CACHE_URLS = [
   '/LHB-APP/hr-system.html',
   '/LHB-APP/food-scan.html',
@@ -37,38 +37,38 @@ self.addEventListener('activate', event => {
   self.clients.claim();
 });
 
-// Fetch — network first, cache fallback
+// Fetch — network first, cache fallback (same-origin GET page/static files only)
 self.addEventListener('fetch', event => {
-  const url = event.request.url;
+  const req = event.request;
 
-  // Skip Apps Script, Google APIs — always network
-  if (url.includes('script.google.com') ||
-      url.includes('googleapis.com') ||
-      url.includes('api.telegram.org') ||
-      url.includes('fonts.googleapis.com') ||
-      url.includes('cdnjs.cloudflare.com') ||
-      url.includes('accounts.google.com')) {
-    return; // Let browser handle
-  }
+  // Never intercept writes (check-in/out POSTs, etc.) or any cross-origin request
+  // (Cloud Run API, Apps Script, Google, Telegram, CDNs). Intercepting the check-in
+  // POST meant a brief network drop surfaced as "FetchEvent.respondWith received an
+  // error: Returned response is null" because a POST can never be served from cache,
+  // and API GETs were being cached needlessly.
+  if (req.method !== 'GET') return;
+  if (new URL(req.url).origin !== self.location.origin) return;
 
   event.respondWith(
-    fetch(event.request)
+    fetch(req)
       .then(response => {
-        // Cache successful GET responses
-        if (event.request.method === 'GET' && response.ok) {
+        if (response.ok) {
           const clone = response.clone();
-          caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+          caches.open(CACHE_NAME).then(cache => cache.put(req, clone)).catch(() => {});
         }
         return response;
       })
-      .catch(() => {
-        // Network failed — try cache
-        return caches.match(event.request).then(cached => {
-          if (cached) return cached;
-          // Return offline page for HTML requests
-          if (event.request.destination === 'document') {
-            return caches.match('/LHB-APP/hr-system.html');
-          }
+      .catch(async () => {
+        const cached = await caches.match(req, { ignoreSearch: req.mode === 'navigate' });
+        if (cached) return cached;
+        if (req.mode === 'navigate') {
+          const page = await caches.match(new URL(req.url).pathname.includes('staff-portal')
+            ? '/LHB-APP/staff-portal.html' : '/LHB-APP/hr-system.html');
+          if (page) return page;
+        }
+        // Always resolve to a real Response — never null/undefined.
+        return new Response('Offline — សូមពិនិត្យ Internet', {
+          status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
         });
       })
   );

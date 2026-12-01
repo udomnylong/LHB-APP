@@ -1,6 +1,12 @@
 const express = require('express');
 const { pool } = require('../db');
-const { requireAuth, requireAdmin } = require('../middleware/auth');
+const {
+  requireAuth,
+  requireStaffAuth,
+  requireAdmin,
+  requirePrivileged,
+  STAFF_SESSION_TTL_MS,
+} = require('../middleware/auth');
 const asyncHandler = require('../asyncHandler');
 
 const router = express.Router();
@@ -11,23 +17,55 @@ const COLUMNS = [
   'photo_url', 'phone', 'employment_status', 'telegram_chat_id',
 ];
 
-// GET /api/staff — full directory (mirrors the old read?sheet=StaffInfo dump, which
-// had no server-side auth either — staff-portal.html's Gmail+phone login matches
-// client-side against this same full list before any session exists). Writes below
-// require a bearer token; that's new hardening, not a behavior the old system had.
-router.get('/', asyncHandler(async (req, res) => {
+const DIRECTORY_COLUMNS = [
+  'staff_code', 'name', 'name_latin', 'sex', 'position', 'department',
+  'project_name', 'photo_url', 'employment_status',
+];
+
+// Public kiosk directory: intentionally excludes contact, payroll, bank, and Telegram data.
+router.get('/directory', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT ${DIRECTORY_COLUMNS.join(', ')} FROM staff ORDER BY staff_code`
+  );
+  res.json({ status: 'ok', data: rows });
+}));
+
+router.get('/public/:staffCode', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT staff_code, name, sex, starting_date, position, department, photo_url, employment_status
+     FROM staff WHERE staff_code = $1`,
+    [req.params.staffCode]
+  );
+  if (!rows[0]) return res.status(404).json({ status: 'error', msg: 'Staff not found' });
+  res.json({ status: 'ok', data: rows[0] });
+}));
+
+router.get('/me', requireStaffAuth, asyncHandler(async (req, res) => {
+  const fields = COLUMNS.filter((column) => column !== 'telegram_chat_id');
+  const { rows } = await pool.query(
+    `SELECT ${fields.join(', ')} FROM staff WHERE staff_code = $1`,
+    [req.staff.staff_code]
+  );
+  const expiresAt = new Date(Date.now() + STAFF_SESSION_TTL_MS);
+  await pool.query(
+    'UPDATE staff_sessions SET expires_at = $1 WHERE id = $2',
+    [expiresAt, req.staffSession.id]
+  );
+  res.json({ status: 'ok', data: rows[0] });
+}));
+
+// The full staff directory requires an HR session; public kiosk callers use the
+// reduced directory above.
+router.get('/', requireAuth, asyncHandler(async (req, res) => {
   const { rows } = await pool.query(`SELECT ${COLUMNS.join(', ')} FROM staff ORDER BY staff_code`);
   res.json({ status: 'ok', data: rows });
 }));
 
-// PUT /api/staff/:staffCode/photo — staff self-service profile photo update.
-// No auth, same as GET / above: staff-portal.html has no session token (its "login"
-// is a client-side Gmail+phone match), and the old Code.gs updateStaffPhoto action
-// had zero server-side auth too. This is what Cloud SQL needs updated so the photo
-// survives the next "Back Up to Google Sheet" run instead of getting overwritten —
-// the old code path only ever wrote the Sheet, never Cloud SQL.
-router.put('/:staffCode/photo', asyncHandler(async (req, res) => {
+router.put('/:staffCode/photo', requireStaffAuth, asyncHandler(async (req, res) => {
   const { staffCode } = req.params;
+  if (req.staff.staff_code !== staffCode) {
+    return res.status(403).json({ status: 'error', msg: 'You may only update your own profile photo' });
+  }
   const photoUrl = String(req.body.photoUrl || '').trim();
   if (!photoUrl) return res.status(400).json({ status: 'error', msg: 'photoUrl required' });
 
@@ -39,7 +77,7 @@ router.put('/:staffCode/photo', asyncHandler(async (req, res) => {
   res.json({ status: 'ok' });
 }));
 
-router.use(requireAuth);
+router.use(requireAuth, requirePrivileged);
 
 // POST /api/staff — create
 router.post('/', asyncHandler(async (req, res) => {
@@ -73,9 +111,7 @@ router.put('/:staffCode', asyncHandler(async (req, res) => {
 }));
 
 // POST /api/staff/clear-salaries — bulk-clears salary for every staff row (admin-only
-// "ព័ត៌មានបុគ្គលិក" UI action). Destructive and irreversible without a prior backup
-// (see POST /api/admin/backup-to-sheets), so this gets a real server-side requireAdmin
-// check, not just a hidden button — same reasoning as users.js's account management.
+// "ព័ត៌មានបុគ្គលិក" UI action). Destructive and irreversible without a prior backup.
 router.post('/clear-salaries', requireAdmin, asyncHandler(async (req, res) => {
   const result = await pool.query(`UPDATE staff SET salary = NULL, updated_at = now() WHERE salary IS NOT NULL`);
   res.json({ status: 'ok', cleared: result.rowCount });

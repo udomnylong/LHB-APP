@@ -2,7 +2,7 @@ const express = require('express');
 const { pool, withTransaction } = require('../db');
 const asyncHandler = require('../asyncHandler');
 const { phNow, phDateStr, phTimeStr, phTimeStrFull } = require('../phTime');
-const { sendTelegramMessage } = require('../telegramClient');
+const { enqueueTelegramMessage } = require('../telegramClient');
 const { requireAuth } = require('../middleware/auth');
 
 // No requireAuth here, on purpose: staff-portal.html's check-in (the primary caller)
@@ -16,6 +16,10 @@ const router = express.Router();
 const CHECKIN_CUTOFF_MIN = 8 * 60;   // 08:00
 const CHECKOUT_CUTOFF_MIN = 17 * 60; // 17:00
 const TELEGRAM_GROUP = process.env.TELEGRAM_GROUP || process.env.TELEGRAM_CHAT || '';
+// A real-time punch repeated within this window is treated as a client retry (e.g. the
+// phone timed out waiting during a rush and the user tapped again) and returns the
+// already-recorded event instead of inserting a duplicate / overwriting check_in time.
+const RETRY_DEDUPE_SECONDS = 120;
 
 function minutesOf(timeStr) {
   const [h, m] = timeStr.split(':').map(Number);
@@ -31,7 +35,12 @@ async function recordEvent({ table, staffCode, req, res, manualDate, manualTime 
   const staffCodeTrim = String(staffCode || '').trim();
   if (!staffCodeTrim) return res.status(400).json({ status: 'error', msg: 'staff_code required' });
 
-  const staffResult = await pool.query('SELECT * FROM staff WHERE staff_code = $1', [staffCodeTrim]);
+  // Only the columns needed here — SELECT * pulled photo_url (can be a large data URL)
+  // on every punch.
+  const staffResult = await pool.query(
+    'SELECT staff_code, name, position, department, project_name FROM staff WHERE staff_code = $1',
+    [staffCodeTrim]
+  );
   const staff = staffResult.rows[0];
   if (!staff) return res.status(404).json({ status: 'error', msg: 'Staff not found: ' + staffCodeTrim });
 
@@ -49,6 +58,20 @@ async function recordEvent({ table, staffCode, req, res, manualDate, manualTime 
   const latitude = toNum(req.body.latitude);
   const longitude = toNum(req.body.longitude);
   const accuracy = toNum(req.body.accuracy);
+
+  if (!manualDate) {
+    const dup = await pool.query(
+      `SELECT event_date::text AS date, to_char(event_time, 'HH24:MI') AS time, late_early, minutes
+       FROM ${table}
+       WHERE staff_code = $1 AND event_date = $2 AND event_timestamp > now() - ($3::int * interval '1 second')
+       ORDER BY event_timestamp DESC LIMIT 1`,
+      [staffCodeTrim, eventDate, RETRY_DEDUPE_SECONDS]
+    );
+    const d = dup.rows[0];
+    if (d) {
+      return res.json({ status: 'ok', date: d.date, time: d.time, lateEarly: d.late_early || '', minutes: d.minutes || 0, duplicate: true });
+    }
+  }
 
   let lateEarly = '';
   let minutes = 0;
@@ -88,16 +111,18 @@ async function recordEvent({ table, staffCode, req, res, manualDate, manualTime 
 
   const emoji = table === 'check_ins' ? '🟢' : '🟡';
   const label = table === 'check_ins' ? 'CHECK IN' : 'CHECK OUT';
+  // Respond first — the Telegram notification is queued and sent in the background
+  // (batched + rate-limited, see telegramClient.js). Awaiting it here made every punch
+  // wait on Telegram, and during a rush Telegram's ~20 msg/min group limit turned that
+  // into long stalls. Deploy Cloud Run with --no-cpu-throttling so the queue keeps
+  // running between requests.
+  res.json({ status: 'ok', date: eventDate, time: eventTime, lateEarly, minutes });
+
   if (TELEGRAM_GROUP) {
-    // Awaited on purpose — Cloud Run only guarantees CPU while a request is in
-    // flight, so a fire-and-forget call here could get frozen mid-flight before
-    // the outbound request to Telegram's API actually completes.
-    await sendTelegramMessage(TELEGRAM_GROUP,
+    enqueueTelegramMessage(TELEGRAM_GROUP,
       `${emoji} ${label} | ${eventTime}\n\n${staff.name || ''}  ${staff.staff_code}\n${staff.position || ''} | ${staff.department || ''}\n${projectName}`
     );
   }
-
-  res.json({ status: 'ok', date: eventDate, time: eventTime, lateEarly, minutes });
 }
 
 // POST /api/checkins

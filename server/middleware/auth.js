@@ -1,6 +1,8 @@
 const { pool } = require('../db');
+const asyncHandler = require('../asyncHandler');
 
 const SESSION_TTL_MS = 10 * 60 * 1000; // matches the old Code.gs SESSION_TIMEOUT
+const STAFF_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 function extractToken(req) {
   const header = req.headers.authorization || '';
@@ -8,7 +10,7 @@ function extractToken(req) {
   return match ? match[1].trim() : null;
 }
 
-async function requireAuth(req, res, next) {
+const requireAuth = asyncHandler(async (req, res, next) => {
   const token = extractToken(req);
   if (!token) return res.status(401).json({ status: 'error', msg: 'Missing bearer token' });
 
@@ -29,7 +31,30 @@ async function requireAuth(req, res, next) {
     role: session.role, email: session.email, department: session.department, position: session.position,
   };
   next();
-}
+});
+
+const requireStaffAuth = asyncHandler(async (req, res, next) => {
+  const token = extractToken(req);
+  if (!token) return res.status(401).json({ status: 'error', msg: 'Missing bearer token' });
+
+  const { rows } = await pool.query(
+    `SELECT s.id AS session_id, s.expires_at, u.*
+     FROM staff_sessions s JOIN staff u ON u.staff_code = s.staff_code
+     WHERE s.session_token = $1 AND s.revoked_at IS NULL AND s.expires_at > now()`,
+    [token]
+  );
+  const session = rows[0];
+  if (!session) return res.status(401).json({ status: 'error', msg: 'Session expired or invalid' });
+
+  const status = String(session.employment_status || '').trim();
+  if (status === 'បានឈប់' || status === 'បានព្យួរ') {
+    return res.status(403).json({ status: 'error', msg: 'Staff account is disabled' });
+  }
+
+  req.staffSession = { id: session.session_id, token };
+  req.staff = session;
+  next();
+});
 
 // Chain after requireAuth (needs req.user). Every other write route in this app only
 // checks "is logged in" and relies on hr-system.html's client-side page permissions to
@@ -42,4 +67,29 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-module.exports = { requireAuth, requireAdmin, extractToken, SESSION_TTL_MS };
+function requirePrivileged(req, res, next) {
+  const role = String(req.user && req.user.role || '').toLowerCase();
+  if (!['admin', 'manager', 'finance'].includes(role)) {
+    return res.status(403).json({ status: 'error', msg: 'Manager role required' });
+  }
+  next();
+}
+
+function requireProjectManager(req, res, next) {
+  const role = String(req.user && req.user.role || '').toLowerCase();
+  if (!['admin', 'manager', 'finance', 'hr'].includes(role)) {
+    return res.status(403).json({ status: 'error', msg: 'Project management role required' });
+  }
+  next();
+}
+
+module.exports = {
+  requireAuth,
+  requireStaffAuth,
+  requireAdmin,
+  requirePrivileged,
+  requireProjectManager,
+  extractToken,
+  SESSION_TTL_MS,
+  STAFF_SESSION_TTL_MS,
+};

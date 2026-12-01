@@ -1,6 +1,6 @@
 const express = require('express');
 const { pool } = require('../db');
-const { requireAuth } = require('../middleware/auth');
+const { requireAuth, requireProjectManager } = require('../middleware/auth');
 const asyncHandler = require('../asyncHandler');
 
 const router = express.Router();
@@ -14,7 +14,7 @@ router.get('/', asyncHandler(async (req, res) => {
   res.json({ status: 'ok', data: rows });
 }));
 
-router.use(requireAuth);
+router.use(requireAuth, requireProjectManager);
 
 // POST /api/projects — create
 router.post('/', asyncHandler(async (req, res) => {

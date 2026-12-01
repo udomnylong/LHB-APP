@@ -1,6 +1,17 @@
 const { Pool } = require('pg');
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+// Defaults sized for a check-in rush: node-pg's default max=10 meant requests queued
+// waiting for a free connection once >10 punches were in flight on one instance.
+// Keep DB_POOL_MAX x Cloud Run max-instances below the Cloud SQL max_connections.
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: Number(process.env.DB_POOL_MAX) || 20,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000, // fail fast instead of hanging forever
+  keepAlive: true,
+});
+
+pool.on('error', (err) => console.error('[db] idle client error:', err.message));
 
 async function withTransaction(fn) {
   const client = await pool.connect();

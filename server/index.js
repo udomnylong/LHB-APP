@@ -27,8 +27,20 @@ app.use('/api/admin', require('./routes/admin'));
 
 app.use((err, req, res, next) => {
   console.error(err);
-  res.status(500).json({ status: 'error', msg: err.message || 'Internal error' });
+  res.status(500).json({ status: 'error', msg: 'Internal error' });
 });
 
 const port = process.env.PORT || 8080;
-app.listen(port, () => console.log(`lhb-hr-api listening on :${port}`));
+const server = app.listen(port, () => console.log(`lhb-hr-api listening on :${port}`));
+
+// Cloud Run sends SIGTERM ~10s before killing an instance — give the background
+// Telegram queue (check-in/out notifications) a few seconds to drain first.
+process.on('SIGTERM', async () => {
+  const { pendingTelegramCount } = require('./telegramClient');
+  server.close();
+  const deadline = Date.now() + 8000;
+  while (pendingTelegramCount() > 0 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  process.exit(0);
+});

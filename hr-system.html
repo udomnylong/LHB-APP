@@ -430,6 +430,8 @@ tbody tr:last-child td{border-bottom:none;}
             </select>
             <select id="attCheckFilter" onchange="filterAttendance()" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-family:var(--font-km);font-size:13px;min-width:185px;">
               <option value="">📋 ស្ថានភាពទាំងអស់</option>
+              <option value="has_checkin">🟢 បាន Check In</option>
+              <option value="has_checkout">🔵 បាន Check Out</option>
               <option value="no_checkin">🔴 មិនបាន Check In</option>
               <option value="no_checkout">🟡 មិនបាន Check Out</option>
               <option value="no_both">⚫ មិនបាន Check In &amp; Out</option>
@@ -1133,6 +1135,46 @@ tbody tr:last-child td{border-bottom:none;}
   <div class="tp-actions">
     <button class="tp-btn-cancel" onclick="closeTp()">បោះបង់</button>
     <button class="tp-btn-save" id="tpSaveBtn" onclick="tpSave()"><i class="fas fa-save"></i> រក្សាទុក</button>
+  </div>
+</div>
+
+<!-- Dashboard: Project Check In/Out List Modal -->
+<style>
+  .dash-proj-row:hover td { background:#f1f5f9; }
+  .dpl-tab { padding:6px 14px;border:1px solid var(--border);background:#fff;border-radius:20px;cursor:pointer;font-family:var(--font-km);font-size:12px;font-weight:600;color:var(--text2); }
+  .dpl-tab.active { background:var(--primary);color:#fff;border-color:var(--primary); }
+</style>
+<div class="modal-overlay" id="dashProjListModal">
+  <div class="modal" style="max-width:720px;">
+    <div class="modal-header">
+      <div>
+        <h3 id="dashProjListTitle">📋 គម្រោង</h3>
+        <div id="dashProjListSub" style="font-size:12px;color:var(--text2);margin-top:4px;"></div>
+      </div>
+      <button class="modal-close" onclick="closeModal('dashProjListModal')"><i class="fas fa-times"></i></button>
+    </div>
+    <div class="modal-body">
+      <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+        <button class="dpl-tab active" data-tab="all" onclick="renderDashProjList('all')">📋 ទាំងអស់</button>
+        <button class="dpl-tab" data-tab="ci" onclick="renderDashProjList('ci')">🟢 បាន Check In</button>
+        <button class="dpl-tab" data-tab="co" onclick="renderDashProjList('co')">🟡 បាន Check Out</button>
+      </div>
+      <div style="overflow:auto;max-height:60vh;">
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <thead>
+            <tr style="background:var(--bg);position:sticky;top:0;">
+              <th style="padding:8px 10px;text-align:left;font-size:12px;color:var(--text2);">#</th>
+              <th style="padding:8px 10px;text-align:left;font-size:12px;color:var(--text2);">ID</th>
+              <th style="padding:8px 10px;text-align:left;font-size:12px;color:var(--text2);">ឈ្មោះ</th>
+              <th style="padding:8px 10px;text-align:left;font-size:12px;color:var(--text2);">មុខតំណែង</th>
+              <th style="padding:8px 10px;text-align:center;font-size:12px;color:#10b981;">Check In</th>
+              <th style="padding:8px 10px;text-align:center;font-size:12px;color:#f59e0b;">Check Out</th>
+            </tr>
+          </thead>
+          <tbody id="dashProjListBody"></tbody>
+        </table>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -2311,14 +2353,16 @@ function renderDashboardTable(selDate, activeIds, totalCI, totalCO, totalLeave) 
             .map(c => String(c.ID||'').trim()).filter(Boolean))];
 
   // Build project rows
-  const makeRow = (pName, pIds, pCI, pCO, pLeave, isUnmatched) => {
+  window._dashProjMap = [];
+  const makeRow = (pName, pIds, pCI, pCO, pLeave, isUnmatched, ciIds, coIds) => {
     const pTotal = pIds.length;
+    const _mi = window._dashProjMap.push({ name: pName, date: selDate, ciIds: ciIds||[], coIds: coIds||[] }) - 1;
     const pct    = pTotal > 0 ? Math.round(pCI / pTotal * 100) : (pCI > 0 ? 100 : 0);
     const barColor = pct >= 80 ? '#10b981' : pct >= 50 ? '#f59e0b' : '#ef4444';
     const nameStyle = isUnmatched
       ? 'padding:10px 14px;font-weight:600;color:#94a3b8;font-style:italic;'
       : 'padding:10px 14px;font-weight:600;';
-    return `<tr>
+    return `<tr class="dash-proj-row" ondblclick="openDashProjList(${_mi})" title="ចុចពីរដង ដើម្បីមើលបញ្ជីអ្នក Check In / Check Out" style="cursor:pointer;">
       <td style="${nameStyle}">${pName}</td>
       <td style="padding:10px 14px;text-align:center;color:var(--text2);">${pTotal || '-'}</td>
       <td style="padding:10px 14px;text-align:center;color:#10b981;font-weight:700;">${pCI}</td>
@@ -2358,7 +2402,7 @@ function renderDashboardTable(selDate, activeIds, totalCI, totalCO, totalLeave) 
       pIds.includes(String(a.ID||'').trim()) && a.Status === 'Leave'
     ).map(a => a.ID))].length;
 
-    return makeRow(pName, pIds, pCI_ids.length, pCO_ids.length, pLeave, false);
+    return makeRow(pName, pIds, pCI_ids.length, pCO_ids.length, pLeave, false, pCI_ids, pCO_ids);
   });
 
   // Unmatched row (empty ProjectName or not in Project list)
@@ -2367,7 +2411,7 @@ function renderDashboardTable(selDate, activeIds, totalCI, totalCO, totalLeave) 
     const uLeave = [...new Set(todayAtt.filter(a =>
       unmatchedCI.includes(String(a.ID||'').trim()) && a.Status === 'Leave'
     ).map(a => a.ID))].length;
-    unmatchedRow = makeRow('⚠️ គ្មានគម្រោង / មិនត្រូវ', [], unmatchedCI.length, unmatchedCO.length, uLeave, true);
+    unmatchedRow = makeRow('⚠️ គ្មានគម្រោង / មិនត្រូវ', [], unmatchedCI.length, unmatchedCO.length, uLeave, true, unmatchedCI, unmatchedCO);
   }
 
   if (!projects.length && !unmatchedRow) {
@@ -2401,6 +2445,52 @@ function renderDashboardTable(selDate, activeIds, totalCI, totalCO, totalLeave) 
         </tfoot>
       </table>
     </div>`;
+}
+
+// ── Dashboard: double-click project row → list of Check In / Check Out ──
+let _dashListState = null;
+function openDashProjList(idx) {
+  const info = (window._dashProjMap||[])[idx];
+  if (!info) return;
+  const ids = [...new Set([...info.ciIds, ...info.coIds])];
+  const findRaw = (arr, id) => (arr||[]).find(c => String(c.ID||'').trim() === id) || {};
+  const rows = ids.map(id => {
+    const s = appData.staff.find(x => String(x.ID).trim() === id)
+           || (() => { const r = findRaw(appData.checkin, id); const r2 = findRaw(appData.checkout, id);
+                       return { ID: id, Name: r.Name || r2.Name || '-', Position: r.Position || r2.Position || '-', ProjectName: r.ProjectName || r2.ProjectName || '' }; })();
+    const a = computeAttForDate(s, info.date);
+    return { ID: id, Name: s.Name || '-', Position: s.Position || '-',
+             CheckIn: info.ciIds.includes(id) ? (a.CheckIn || '-') : '-',
+             CheckOut: info.coIds.includes(id) ? (a.CheckOut || '-') : '-' };
+  }).sort((x, y) => String(x.CheckIn).localeCompare(String(y.CheckIn)));
+  _dashListState = { info, rows, tab: 'all' };
+  document.getElementById('dashProjListTitle').textContent = '📋 ' + info.name;
+  document.getElementById('dashProjListSub').textContent =
+    '📅 ' + (info.date || 'គ្រប់ថ្ងៃ') + '  ·  🟢 Check In: ' + info.ciIds.length + '  ·  🟡 Check Out: ' + info.coIds.length;
+  renderDashProjList('all');
+  openModal('dashProjListModal');
+}
+function renderDashProjList(tab) {
+  if (!_dashListState) return;
+  _dashListState.tab = tab;
+  document.querySelectorAll('#dashProjListModal .dpl-tab').forEach(b =>
+    b.classList.toggle('active', b.dataset.tab === tab));
+  let rows = _dashListState.rows;
+  if (tab === 'ci') rows = rows.filter(r => r.CheckIn !== '-');
+  if (tab === 'co') rows = rows.filter(r => r.CheckOut !== '-');
+  const body = document.getElementById('dashProjListBody');
+  if (!rows.length) {
+    body.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--text2);">គ្មានទិន្នន័យ</td></tr>';
+    return;
+  }
+  body.innerHTML = rows.map((r, i) => `<tr>
+    <td style="padding:8px 10px;color:var(--text2);">${i + 1}</td>
+    <td style="padding:8px 10px;"><span class="badge badge-blue">${r.ID}</span></td>
+    <td style="padding:8px 10px;font-weight:600;">${r.Name}</td>
+    <td style="padding:8px 10px;color:var(--text2);">${r.Position}</td>
+    <td style="padding:8px 10px;text-align:center;font-weight:700;color:${r.CheckIn !== '-' ? '#10b981' : '#cbd5e1'};">${r.CheckIn !== '-' ? r.CheckIn : '--:--'}</td>
+    <td style="padding:8px 10px;text-align:center;font-weight:700;color:${r.CheckOut !== '-' ? '#f59e0b' : '#cbd5e1'};">${r.CheckOut !== '-' ? r.CheckOut : '--:--'}</td>
+  </tr>`).join('');
 }
 
 // ========== PAGES ==========
@@ -2827,7 +2917,9 @@ function renderAttendance() {
   if (_projF) data = data.filter(a => (a.ProjectName||a.project||'').trim() === _projF);
   // Check In/Out filter
   const _checkF = (document.getElementById('attCheckFilter')||{}).value || '';
-  if      (_checkF === 'no_checkin')  data = data.filter(a => !a.CheckIn  || a.CheckIn  === '-');
+  if      (_checkF === 'has_checkin')  data = data.filter(a => a.CheckIn  && a.CheckIn  !== '-');
+  else if (_checkF === 'has_checkout') data = data.filter(a => a.CheckOut && a.CheckOut !== '-');
+  else if (_checkF === 'no_checkin')  data = data.filter(a => !a.CheckIn  || a.CheckIn  === '-');
   else if (_checkF === 'no_checkout') data = data.filter(a => !a.CheckOut || a.CheckOut === '-');
   else if (_checkF === 'no_both')     data = data.filter(a => (!a.CheckIn||a.CheckIn==='-') && (!a.CheckOut||a.CheckOut==='-'));
   // Search filter
@@ -4803,6 +4895,8 @@ function printAttendancePDF() {
   // Build filter label for subtitle
   const checkFilterLabel = {
     '': '',
+    'has_checkin':  ' | Filter: 🟢 បាន Check In',
+    'has_checkout': ' | Filter: 🔵 បាន Check Out',
     'no_checkin':  ' | Filter: 🔴 មិនបាន Check In',
     'no_checkout': ' | Filter: 🟡 មិនបាន Check Out',
     'no_both':     ' | Filter: ⚫ មិនបាន Check In & Out'

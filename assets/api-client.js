@@ -413,12 +413,14 @@
       return apiFetch('/api/checkins', {
         method: 'POST',
         body: JSON.stringify({ staff_code: staffCode, project_name: projectName, latitude, longitude, accuracy }),
+        timeoutMs: 30000, // a punch under load can take >15s; giving up early made users retry
       });
     },
     async checkOut({ staffCode, projectName, latitude, longitude, accuracy }) {
       return apiFetch('/api/checkouts', {
         method: 'POST',
         body: JSON.stringify({ staff_code: staffCode, project_name: projectName, latitude, longitude, accuracy }),
+        timeoutMs: 30000, // a punch under load can take >15s; giving up early made users retry
       });
     },
     // Admin backfill/correction of a specific date+time — requireAuth-gated server-side
