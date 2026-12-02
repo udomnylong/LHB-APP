@@ -2351,13 +2351,29 @@ function renderDashboardTable(selDate, activeIds, totalCI, totalCO, totalLeave) 
   // All known project names (normalized)
   const knownProjects = new Set(projects.map(p => norm(p.ProjectName)));
 
-  // Find CI/CO records with empty or unmatched ProjectName → "គ្មានគម្រោង"
-  const unmatchedCI    = [...new Set(
-    ciToday.filter(c => !norm(c.ProjectName) || !knownProjects.has(norm(c.ProjectName)))
-            .map(c => String(c.ID||'').trim()).filter(Boolean))];
-  const unmatchedCO    = [...new Set(
-    coToday.filter(c => !norm(c.ProjectName) || !knownProjects.has(norm(c.ProjectName)))
-            .map(c => String(c.ID||'').trim()).filter(Boolean))];
+  // ── Work project per staff ID (where they actually Check In today) ──
+  // Priority: CheckIn record's ProjectName → CheckOut record's ProjectName → home project (StaffInfo).
+  // e.g. home = បុរីអាណាចក្រ but Check In at ឃ្លាំង51 → counted under ឃ្លាំង51 on the Dashboard.
+  // (Attendance table still groups by home project via computeAttForDate.)
+  const homeProj = {};
+  appData.staff.forEach(s => { homeProj[String(s.ID).trim()] = norm(s.ProjectName); });
+  const workProj = {};
+  const setWork = (rows) => rows.forEach(c => {
+    const id = String(c.ID||'').trim();
+    if (!id || workProj[id]) return;
+    const p = norm(c.ProjectName);
+    if (p && knownProjects.has(p)) workProj[id] = p;
+  });
+  setWork(ciToday);  // earliest Check In wins
+  setWork(coToday);
+  const workOf = id => workProj[id] || homeProj[id] || '';
+
+  const uniqCI = [...new Set(ciToday.map(c => String(c.ID||'').trim()).filter(Boolean))];
+  const uniqCO = [...new Set(coToday.map(c => String(c.ID||'').trim()).filter(Boolean))];
+
+  // IDs whose work project is empty / not in Project list → "គ្មានគម្រោង"
+  const unmatchedCI = uniqCI.filter(id => !knownProjects.has(workOf(id)));
+  const unmatchedCO = uniqCO.filter(id => !knownProjects.has(workOf(id)));
 
   // Build project rows
   window._dashProjMap = [];
@@ -2394,16 +2410,9 @@ function renderDashboardTable(selDate, activeIds, totalCI, totalCO, totalLeave) 
       (!s.EmploymentStatus || s.EmploymentStatus === 'កំពុងធ្វើការ'));
     const pIds   = pStaff.map(s => String(s.ID).trim());
 
-    // Match CI/CO by staff ID (primary) OR by normalized ProjectName (fallback for unregistered staff)
-    const pCI_ids = [...new Set(ciToday.filter(c =>
-      pIds.includes(String(c.ID||'').trim()) ||
-      (norm(c.ProjectName) === pNorm && !activeIds.includes(String(c.ID||'').trim()))
-    ).map(c => String(c.ID||'').trim()).filter(Boolean))];
-
-    const pCO_ids = [...new Set(coToday.filter(c =>
-      pIds.includes(String(c.ID||'').trim()) ||
-      (norm(c.ProjectName) === pNorm && !activeIds.includes(String(c.ID||'').trim()))
-    ).map(c => String(c.ID||'').trim()).filter(Boolean))];
+    // Match CI/CO by the project where the staff actually checked in today
+    const pCI_ids = uniqCI.filter(id => workOf(id) === pNorm);
+    const pCO_ids = uniqCO.filter(id => workOf(id) === pNorm);
 
     const pLeave = [...new Set(todayAtt.filter(a =>
       pIds.includes(String(a.ID||'').trim()) && a.Status === 'Leave'
