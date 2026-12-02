@@ -37,6 +37,25 @@
   let _onUnauthorized = null;
   function onSessionExpired(cb) { _onUnauthorized = cb; }
 
+  function _recoverFromStaleSW() {
+    try {
+      if (sessionStorage.getItem('lhb_sw_recovered')) return;
+      sessionStorage.setItem('lhb_sw_recovered', '1');
+    } catch (_) { return; }
+    const jobs = [];
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+      jobs.push(navigator.serviceWorker.getRegistrations()
+        .then(rs => Promise.all(rs.map(r => r.unregister()))));
+    }
+    if (window.caches && caches.keys) {
+      jobs.push(caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k)))));
+    }
+    Promise.all(jobs).catch(() => {}).then(() => {
+      alert('App កំពុង Update — សូមចុច Check In/Out ម្ដងទៀតបន្ទាប់ពី Reload');
+      location.reload();
+    });
+  }
+
   async function apiFetch(path, options) {
     options = options || {};
     const { staffAuth, timeoutMs, ...fetchOptions } = options;
@@ -59,6 +78,10 @@
       if (res.status === 401 && token && _onUnauthorized) _onUnauthorized();
       return json;
     } catch (e) {
+      // A stale Service Worker (old sw.js still installed on this phone) intercepted the
+      // request and returned null. Remove it + its caches, then reload once so the page
+      // runs without it. Guarded by sessionStorage so it can never reload-loop.
+      if (/respondWith|Returned response is null/i.test(e && e.message || '')) _recoverFromStaleSW();
       return { status: 'error', msg: e.name === 'AbortError' ? 'Request timed out' : e.message, _ok: false, _httpStatus: 0 };
     } finally {
       clearTimeout(timer);

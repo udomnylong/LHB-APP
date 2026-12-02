@@ -2604,8 +2604,17 @@ function installPWA() {
 
 // Service Worker (HTTPS only)
 if (location.protocol === 'https:' && 'serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js')
-    .then(function(r) { console.log('[SW] Registered:', r.scope); })
+  // updateViaCache:'none' + update() on load/resume: an installed iOS home-screen app is
+  // often resumed without a navigation, so the browser never re-checked sw.js and kept
+  // running an old SW that broke check-in POSTs ("Returned response is null").
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+    .then(function(r) {
+      console.log('[SW] Registered:', r.scope);
+      r.update().catch(function(){});
+      document.addEventListener('visibilitychange', function() {
+        if (document.visibilityState === 'visible') r.update().catch(function(){});
+      });
+    })
     .catch(function(e) { console.warn('[SW] Failed:', e); });
 }
 
