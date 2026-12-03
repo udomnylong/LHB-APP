@@ -141,18 +141,21 @@ test('staff login is server-verified and public staff reads omit sensitive field
   }
 });
 
-test('staff portal allows one device per account and punches need the staff session', async () => {
+test('staff portal login takes over the old device session and punches need the staff session', async () => {
   const originalQuery = pool.query;
   const attendanceRoutes = require('../routes/attendance');
   const queryLog = [];
-  let activeSessions = [];
+  let insertFailures = 0;
   pool.query = async (sql, params) => {
     queryLog.push(sql);
     if (sql.includes('lower(trim(gmail))')) {
       return { rows: [{ staff_code: 'EMP001', gmail: 'staff@example.com', phone: '0123456789',
                         employment_status: 'active', portal_password_hash: null }] };
     }
-    if (sql.includes('SELECT id, device_id')) return { rows: activeSessions };
+    if (sql.includes('INSERT INTO staff_sessions') && insertFailures > 0) {
+      insertFailures--;
+      throw Object.assign(new Error('duplicate key'), { code: '23505' });
+    }
     if (sql.includes('FROM staff_sessions s JOIN staff u')) return { rows: [] }; // no valid session
     return { rows: [], rowCount: 1 };
   };
@@ -170,25 +173,21 @@ test('staff portal allows one device per account and punches need the staff sess
   });
 
   try {
-    // Signed in on phone A → phone B is blocked.
-    activeSessions = [{ id: 7, device_id: 'phone-AAAA1111', since: new Date().toISOString() }];
-    const blocked = await login('phone-BBBB2222');
-    assert.equal(blocked.status, 409);
-    assert.equal((await blocked.json()).code, 'DEVICE_IN_USE');
+    // A login (new phone, or same phone whose storage was wiped) is never blocked:
+    // it revokes every live session for the staff member, then creates its own.
+    const revokeIdx = () => queryLog.findIndex((sql) => sql.includes('SET revoked_at = now() WHERE staff_code = $1 AND revoked_at IS NULL'));
+    const insertIdx = () => queryLog.findIndex((sql) => sql.includes('device_id) VALUES'));
+    for (const deviceId of ['phone-BBBB2222', undefined]) {
+      queryLog.length = 0;
+      const r = await login(deviceId);
+      assert.equal(r.status, 200);
+      assert.ok((await r.json()).token);
+      assert.ok(revokeIdx() >= 0 && insertIdx() > revokeIdx());
+    }
 
-    // A client that sends no device ID is treated as another device too.
-    assert.equal((await login(undefined)).status, 409);
-
-    // Same phone logging in again replaces its old session.
-    queryLog.length = 0;
-    const same = await login('phone-AAAA1111');
-    assert.equal(same.status, 200);
-    assert.ok(queryLog.some((sql) => sql.includes('id = ANY($1::bigint[])')));
-    assert.ok(queryLog.some((sql) => sql.includes('device_id) VALUES')));
-
-    // No live session anywhere → login works.
-    activeSessions = [];
-    assert.equal((await login('phone-BBBB2222')).status, 200);
+    // Two logins racing on the unique index: the loser takes over again and succeeds.
+    insertFailures = 1;
+    assert.equal((await login('phone-CCCC3333')).status, 200);
 
     // Real-time check-in without a staff session is rejected.
     const punch = await fetch(`${base}/api/checkins`, {
