@@ -26,7 +26,7 @@ The ETL is an initial/full refresh from Sheets; re-running it replaces Cloud SQL
 Run `npm run db:schema` against the target database after deploying schema updates. The API stores HR and staff-portal passwords using scrypt; existing HR passwords are upgraded from the legacy plaintext column on successful login. The ETL imports HR passwords as hashes.
 For an existing database, run `npm run db:hash-passwords` once after applying the schema to hash all remaining legacy HR passwords and clear their plaintext copies.
 
-Republish `Code.gs` in Apps Script before publishing `hr-system.html`; HR login now verifies the User sheet through Apps Script and does not require Cloud Run. Publish the updated HTML/JavaScript files after the Apps Script deployment is ready. HR data operations that use Cloud SQL still require the Cloud Run API.
+Republish `Code.gs` in Apps Script before publishing `hr-system.html`; HR login goes through Cloud Run first and falls back to verifying the User sheet through Apps Script only when Cloud Run is unreachable (that fallback session is read-only Sheet mode). Publish the updated HTML/JavaScript files after the Apps Script deployment is ready. HR data operations that use Cloud SQL still require the Cloud Run API.
 
 When Cloud Run is unavailable, the HR page can read the public `StaffInfo` directory fields and `Project` list directly from Apps Script. This fallback is read-only; sensitive staff fields (salary, phone, email, and bank details) are excluded from the public StaffInfo response, and all writes still require Cloud Run.
 

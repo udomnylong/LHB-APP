@@ -75,7 +75,7 @@ function postAuth(context, action, values) {
   return JSON.parse(response.getContent());
 }
 
-test('HR login uses Apps Script authentication instead of Cloud Run login', () => {
+test('HR login tries Cloud Run first and falls back to Apps Script only when Cloud Run is unreachable', () => {
   const projectRoot = path.join(__dirname, '..', '..');
   const hrPage = fs.readFileSync(path.join(projectRoot, 'hr-system.html'), 'utf8');
   const loginStart = hrPage.indexOf('async function doLoginInner');
@@ -83,8 +83,21 @@ test('HR login uses Apps Script authentication instead of Cloud Run login', () =
   assert.notEqual(loginStart, -1);
   assert.notEqual(loginEnd, -1);
   const loginBody = hrPage.slice(loginStart, loginEnd);
-  assert.match(loginBody, /appsScriptAuth\('authLogin'/);
-  assert.doesNotMatch(loginBody, /LhbApi\.login\s*\(/);
+
+  // Cloud Run login comes first: only it issues the API token that HR data reads/writes need.
+  const cloudRunAt = loginBody.search(/LhbApi\.login\s*\(/);
+  const appsScriptAt = loginBody.indexOf("appsScriptAuth('authLogin'");
+  assert.notEqual(cloudRunAt, -1);
+  assert.notEqual(appsScriptAt, -1);
+  assert.ok(cloudRunAt < appsScriptAt, 'Cloud Run login must be tried before Apps Script');
+
+  // A definite Cloud Run answer (wrong password, concurrent session, rate limit) must
+  // stop there — falling through to Apps Script would let it bypass those checks.
+  const beforeFallback = loginBody.slice(cloudRunAt, appsScriptAt);
+  assert.match(beforeFallback, /apiStatus\s*>\s*0\s*&&\s*apiStatus\s*<\s*500[\s\S]*?return;/);
+
+  // Apps Script sessions get no API token (read-only Sheet mode).
+  assert.match(loginBody.slice(appsScriptAt), /LhbApi\.clearToken\(\)/);
   assert.doesNotMatch(loginBody, /u\s*===\s*['"]admin['"].*8285/);
 });
 
