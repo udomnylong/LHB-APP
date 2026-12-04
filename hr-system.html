@@ -732,10 +732,10 @@ tbody tr:last-child td{border-bottom:none;}
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;flex-wrap:wrap;gap:10px;">
         <h2 style="font-size:20px;font-weight:700;color:var(--primary);">រចនាសម្ព័ន្ធក្រុមហ៊ុន</h2>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <select id="structureExportFilter" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-family:var(--font-km);font-size:13px;">
+          <select id="structureExportFilter" onchange="renderStructure()" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-family:var(--font-km);font-size:13px;">
             <option value="">-- ផ្នែក (ទាំងអស់) --</option>
           </select>
-          <select id="structureProjectFilter" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-family:var(--font-km);font-size:13px;">
+          <select id="structureProjectFilter" onchange="renderStructure()" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-family:var(--font-km);font-size:13px;">
             <option value="">-- គម្រោង (ទាំងអស់) --</option>
           </select>
           <button class="btn btn-outline btn-sm" onclick="exportStructureCSV()"><i class="fas fa-file-excel"></i>Export Excel</button>
@@ -3987,32 +3987,48 @@ function downloadQR() {
 }
 
 // ========== STRUCTURE ==========
+// Staff shown in the structure tab: same records as ព័ត៌មានបុគ្គលិក, minus resigned (បានឈប់),
+// narrowed by the tab's department/project filters (also used by the Excel export).
+function structureStaff(applyFilters) {
+  let rows = (appData.staff || []).filter(s => String(s.EmploymentStatus || '').trim() !== 'បានឈប់');
+  if (applyFilters) {
+    const dept = (document.getElementById('structureExportFilter')||{}).value || '';
+    const proj = (document.getElementById('structureProjectFilter')||{}).value || '';
+    if (dept) rows = rows.filter(s => String(s.Department||'').trim() === dept);
+    if (proj) rows = rows.filter(s => String(s.ProjectName||'').trim() === proj);
+  }
+  return rows;
+}
 function renderStructure() {
-  const lvNum = lv => { const n=parseInt((lv||'99').replace(/[^0-9]/g,'')); return isNaN(n)?99:n; };
-  const depts = [...new Set([...appData.staff.map(s => s.Department).filter(Boolean), ...appData.departments])];
+  const lvNum = lv => { const n=parseInt(String(lv||'99').replace(/[^0-9]/g,'')); return isNaN(n)?99:n; };
+  const activeStaff = structureStaff(false);
+  const allDepts = [...new Set([...activeStaff.map(s => String(s.Department||'').trim()).filter(Boolean), ...(appData.departments||[])])];
 
   // Keep the export filter dropdowns in sync with current departments/projects
   const exportFilterEl = document.getElementById('structureExportFilter');
   if (exportFilterEl) {
     const prevValue = exportFilterEl.value;
     exportFilterEl.innerHTML = '<option value="">-- ផ្នែក (ទាំងអស់) --</option>' +
-      depts.map(d => `<option value="${d}">${d}</option>`).join('');
-    if (depts.includes(prevValue)) exportFilterEl.value = prevValue;
+      allDepts.map(d => `<option value="${d}">${d}</option>`).join('');
+    if (allDepts.includes(prevValue)) exportFilterEl.value = prevValue;
   }
   const projectFilterEl = document.getElementById('structureProjectFilter');
   if (projectFilterEl) {
     const prevProjValue = projectFilterEl.value;
-    const projects = [...new Set(appData.staff.map(s => s.ProjectName).filter(Boolean))];
+    const projects = [...new Set(activeStaff.map(s => String(s.ProjectName||'').trim()).filter(Boolean))];
     projectFilterEl.innerHTML = '<option value="">-- គម្រោង (ទាំងអស់) --</option>' +
       projects.map(p => `<option value="${p}">${p}</option>`).join('');
     if (projects.includes(prevProjValue)) projectFilterEl.value = prevProjValue;
   }
+  const staffList = structureStaff(true);
+  const selDept = (exportFilterEl||{}).value || '';
+  const depts = selDept ? [selDept] : allDepts;
 
   // ===== OC CHART — Tree by LV =====
   // Group staff by LV number
-  const lvNum2 = lv => { const n=parseInt((lv||'99').replace(/[^0-9]/g,'')); return isNaN(n)?99:n; };
+  const lvNum2 = lvNum;
   const lvGroups = {};
-  appData.staff.forEach(s => {
+  staffList.forEach(s => {
     const n = lvNum2(s.LV);
     if (!lvGroups[n]) lvGroups[n] = [];
     lvGroups[n].push(s);
@@ -4125,7 +4141,7 @@ function renderStructure() {
 
     // ===== DEPT SUMMARY CARDS =====
   const summaryHtml = depts.map(dept => {
-    const members = appData.staff.filter(s => s.Department === dept).sort((a,b)=>lvNum(a.LV)-lvNum(b.LV));
+    const members = staffList.filter(s => String(s.Department||'').trim() === dept).sort((a,b)=>lvNum(a.LV)-lvNum(b.LV));
     return `
     <div class="dept-card">
       <h4 style="display:flex;align-items:center;justify-content:space-between;">
@@ -4176,9 +4192,9 @@ function renderStructure() {
             <th style="padding:8px 12px;text-align:right;">ប្រាក់ខែសរុប</th>
           </tr></thead>
           <tbody>${(() => {
-            const projs = [...new Set(appData.staff.map(s=>s.ProjectName).filter(Boolean))];
+            const projs = [...new Set(staffList.map(s=>String(s.ProjectName||'').trim()).filter(Boolean))];
             return projs.map(proj => {
-              const members = appData.staff.filter(s=>s.ProjectName===proj);
+              const members = staffList.filter(s=>String(s.ProjectName||'').trim()===proj);
               const male = members.filter(s=>s.Sex==='ប្រុស').length;
               const female = members.filter(s=>s.Sex==='ស្រី').length;
               const salary = members.reduce((a,s)=>a+Number(s.Salary||0),0);
@@ -5617,9 +5633,7 @@ function exportStaffCSV() {
 function exportStructureCSV() {
   const dept = (document.getElementById('structureExportFilter')||{}).value || '';
   const proj = (document.getElementById('structureProjectFilter')||{}).value || '';
-  let rows = appData.staff;
-  if (dept) rows = rows.filter(s => (s.Department||'').trim() === dept);
-  if (proj) rows = rows.filter(s => (s.ProjectName||'').trim() === proj);
+  const rows = structureStaff(true);
   if (!rows.length) { showToast('⚠️ គ្មានទិន្នន័យត្រូវ Export', 'warning'); return; }
   const filename = ['structure', dept, proj, !dept && !proj ? 'all' : ''].filter(Boolean).join('_') + '.csv';
   downloadCSV(toCSV(rows, ['ID','Name','Sex','LV','Position','Department','ProjectName','Salary']), filename);
