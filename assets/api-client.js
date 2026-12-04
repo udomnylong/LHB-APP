@@ -296,6 +296,10 @@
     async signOutStaffApp(staffCode) {
       return apiFetch('/api/staff/' + encodeURIComponent(staffCode) + '/signout', { method: 'POST' });
     },
+    // Admin-only: reset a staff member's portal password to their phone number.
+    async resetStaffPortalPassword(staffCode) {
+      return apiFetch('/api/staff/' + encodeURIComponent(staffCode) + '/reset-password', { method: 'POST' });
+    },
     // Staff session required — updates only the signed-in employee's own profile.
     async updateStaffPhoto(staffCode, photoUrl) {
       return apiFetch('/api/staff/' + encodeURIComponent(staffCode) + '/photo', {

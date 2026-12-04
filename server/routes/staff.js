@@ -113,6 +113,21 @@ router.post('/:staffCode/signout', requireAdmin, asyncHandler(async (req, res) =
   res.json({ status: 'ok', revoked: result.rowCount });
 }));
 
+// POST /api/staff/:staffCode/reset-password — admin resets a staff member's Staff Portal
+// password back to the default (their phone number) and signs out every device.
+router.post('/:staffCode/reset-password', requireAdmin, asyncHandler(async (req, res) => {
+  const result = await pool.query(
+    'UPDATE staff SET portal_password_hash = NULL, updated_at = now() WHERE staff_code = $1',
+    [req.params.staffCode]
+  );
+  if (!result.rowCount) return res.status(404).json({ status: 'error', msg: 'Staff not found' });
+  await pool.query(
+    'UPDATE staff_sessions SET revoked_at = now() WHERE staff_code = $1 AND revoked_at IS NULL',
+    [req.params.staffCode]
+  );
+  res.json({ status: 'ok' });
+}));
+
 // POST /api/staff — create
 router.post('/', asyncHandler(async (req, res) => {
   const row = req.body || {};

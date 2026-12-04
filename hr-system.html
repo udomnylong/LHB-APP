@@ -2591,6 +2591,7 @@ function renderStaff(data) {
           <button class="btn btn-outline btn-sm" onclick="event.stopPropagation();openAddStaff('${s.ID}')" title="កែប្រែ"><i class="fas fa-edit"></i></button>
           <button class="btn btn-danger btn-sm" style="margin-left:4px;" onclick="event.stopPropagation();deleteStaff('${s.ID}')" title="លុប"><i class="fas fa-trash"></i></button>
           ${isAdminUser && staffAppState(s.ID).state !== 'none' ? `<button class="btn btn-warning btn-sm" style="margin-left:4px;background:#f97316;border-color:#f97316;color:#fff;" onclick="event.stopPropagation();kickStaffApp('${s.ID}')" title="Sign Out ពី Staff Portal"><i class="fas fa-sign-out-alt"></i></button>` : ''}
+          ${isAdminUser ? `<button class="btn btn-sm" style="margin-left:4px;background:#64748b;border-color:#64748b;color:#fff;" onclick="event.stopPropagation();resetStaffPortalPwd('${s.ID}')" title="Reset Password Staff Portal (= លេខទូរស័ព្ទ)"><i class="fas fa-key"></i></button>` : ''}
         `}
       </td>
     </tr>`).join('');
@@ -2657,6 +2658,17 @@ async function kickStaffApp(id) {
   const r = await LhbApi.signOutStaffApp(id);
   if (!r._ok) { showToast('❌ Sign Out បរាជ័យ: ' + (r.msg || r._httpStatus), 'error'); return; }
   showToast(`✅ បាន Sign Out ${id} (${r.revoked || 0} session)`, 'success');
+  loadStaffAppSessions();
+}
+
+async function resetStaffPortalPwd(id) {
+  const s = appData.staff.find(x => String(x.ID).trim() === String(id).trim()) || {};
+  if (!confirm(`Reset Password Staff Portal របស់ «${cleanName(s.Name || id)}» (${id})?
+
+Password នឹងត្រឡប់ទៅជាលេខទូរស័ព្ទ (${s.Phone || '-'}) ហើយត្រូវ Login ម្ដងទៀត។`)) return;
+  const r = await LhbApi.resetStaffPortalPassword(id);
+  if (!r._ok) { showToast('❌ Reset Password បរាជ័យ: ' + (r.msg || r._httpStatus), 'error'); return; }
+  showToast(`✅ បាន Reset Password ${id} — Password = លេខទូរស័ព្ទ`, 'success');
   loadStaffAppSessions();
 }
 

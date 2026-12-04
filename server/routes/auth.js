@@ -57,10 +57,11 @@ async function createSingleDeviceSession(staffCode, token, expiresAt, deviceId) 
   }
 }
 
-function createIdentityLimiter(field, limit) {
+function createIdentityLimiter(field, limit, extra) {
   return rateLimit({
     windowMs: 15 * 60 * 1000,
     limit,
+    ...extra,
     keyGenerator: (req) => String((req.body && req.body[field]) || 'unknown').trim().toLowerCase(),
     standardHeaders: true,
     legacyHeaders: false,
@@ -122,28 +123,35 @@ router.post('/login', createIdentityLimiter('username', 10), asyncHandler(async 
 }));
 
 // POST /api/auth/staff-login — authenticate a staff member without exposing the directory.
-router.post('/staff-login', createIdentityLimiter('email', 10), asyncHandler(async (req, res) => {
+// Only failed attempts count toward the limit, so a staff member who logs in normally
+// (or re-logs after a Service Worker reset) is never locked out by their own successes.
+router.post('/staff-login', createIdentityLimiter('email', 10, { skipSuccessfulRequests: true }), asyncHandler(async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   const password = normalizePhone(req.body.password);
   const passwordToStore = normalizePhone(req.body.passwordToStore);
   if (!email || !password) return res.status(400).json({ status: 'error', msg: 'Email and password required' });
 
+  // The same Gmail can sit on more than one staff row (re-hired staff, duplicate entry);
+  // accept whichever row the password matches instead of only the first one returned.
   const { rows } = await pool.query(
-    'SELECT * FROM staff WHERE lower(trim(gmail)) = $1 LIMIT 1',
+    'SELECT * FROM staff WHERE lower(trim(gmail)) = $1 ORDER BY updated_at DESC NULLS LAST',
     [email]
   );
-  const staff = rows[0];
+  if (!rows.length) return res.status(401).json({ status: 'error', msg: 'Invalid Gmail or password' });
+
+  let staff = null;
+  for (const row of rows) {
+    const ok = row.portal_password_hash
+      ? await verifyPassword(password, row.portal_password_hash)
+      : matchesPhonePassword(row.phone, password);
+    if (ok) { staff = row; break; }
+  }
   if (!staff) return res.status(401).json({ status: 'error', msg: 'Invalid Gmail or password' });
 
   const status = String(staff.employment_status || '').trim();
   if (status === 'បានឈប់' || status === 'បានព្យួរ') {
     return res.status(403).json({ status: 'error', code: 'STAFF_DISABLED', msg: 'Staff account is disabled' });
   }
-
-  const passwordOk = staff.portal_password_hash
-    ? await verifyPassword(password, staff.portal_password_hash)
-    : matchesPhonePassword(staff.phone, password);
-  if (!passwordOk) return res.status(401).json({ status: 'error', msg: 'Invalid Gmail or password' });
 
   if (!staff.portal_password_hash) {
     const passwordHash = await hashPassword(passwordToStore || password);

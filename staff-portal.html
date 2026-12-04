@@ -1012,6 +1012,10 @@ async function doLogin() {
         showLoginErr('គណនីនេះកំពុង Login នៅលើទូរស័ព្ទផ្សេង។ គណនីមួយប្រើបានតែ ១ ទូរស័ព្ទប៉ុណ្ណោះ — សូម Logout ពីទូរស័ព្ទនោះ ឬទាក់ទង Admin ដើម្បី Sign Out។');
       } else if (result._httpStatus === 0) {
         showLoginErr('Network Error — ពិនិត្យ Internet');
+      } else if (result._httpStatus === 429) {
+        showLoginErr('ព្យាយាម Login ខុសច្រើនដងពេក — សូមរង់ចាំ ១៥ នាទី ឬសុំ Admin Reset Password');
+      } else if (result._httpStatus === 401) {
+        showLoginErr('Gmail ឬ Password មិនត្រឹមត្រូវ — បើភ្លេច Password សូមសុំ Admin Reset');
       } else {
         showLoginErr(result.msg || 'Gmail ឬ Password មិនត្រឹមត្រូវ');
       }
